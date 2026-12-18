@@ -41,7 +41,7 @@ def config(**overrides):
         post_comment=True,
         update_existing_comment=True,
         codex_bin="codex",
-        repo_dir=Path("."),
+        repo_dir=Path(tempfile.gettempdir()) / "codex-review-action-unit-root",
     )
     values.update(overrides)
     return cr.Config(**values)
