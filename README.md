@@ -17,6 +17,8 @@
 - **结构化结果**：通过 `--output-schema` 要求返回 `{summary, findings[]}`，每条包含严重度、标题、文件、行号、说明。
 - **发回 PR**：把发现渲染成评论；同一机器人再次运行时更新原评论，而不是刷一堆重复消息。
 - **可控的门槛**：默认只评论不拦合并；设置 `fail-on-severity: high` 后，出现高或严重问题会让这一步失败。
+- **可调的思考力度**：`reasoning-effort: auto`（默认）给小改动分配 `medium`，大改动、多文件或发生截断时升到 `high`；也可以显式指定 Codex 支持的档位。
+- **更聪明的预算**：diff 超长时先跳过锁文件和生成物，再把字符额度公平分给其余文件；能完整放下就不截断，截断标记的预留额度会重新分配，严格不超过预算。提示词会点名被排除、被部分截断、整份省略以及重命名/复制的两侧路径。固定只读回查规则放在可信审查说明里，使用 PR 的实际 merge-base，并通过 `--literal-pathspecs` 查询；重命名同时带新旧路径，已删除或修改前的代码也能从 Git 取回。
 - **保守的上限**：限制发现数量、diff 长度和运行时间，避免大 PR 失控。
 - **零 Python 依赖**：运行脚本只用标准库，不需要 `pip install`。
 
@@ -53,6 +55,7 @@ jobs:
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           # model: your-model-name       # 可选；不填用 Codex CLI 默认模型
+          # reasoning-effort: auto       # 小改动 medium、复杂改动 high；也可固定 low/medium/high 等
           language: zh-CN
           # focus: security, concurrency, data integrity
           # fail-on-severity: high
@@ -89,10 +92,11 @@ PR 里会出现一条带隐藏标记的评论，形如：
 | `openai-api-key` | 必填 | 传给 Codex CLI 的 OpenAI API 密钥；放仓库 Secret，不要明文写进 workflow。 |
 | `github-token` | `${{ github.token }}` | 用来创建或更新 PR 评论。 |
 | `model` | 空 | 传给 `codex exec --model`；空表示沿用 CLI 默认。 |
+| `reasoning-effort` | `auto` | `auto` / `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`。`auto` 在原始 diff ≤12000 字符、展示文件 ≤4 个且未被截断或排除时用 `medium`，否则用 `high`。映射为 Codex 的 `model_reasoning_effort` 配置。 |
 | `language` | `zh-CN` | 摘要和发现的自然语言，例如 `en`、`zh-CN`。评论的固定标题也随中英文切换。 |
 | `focus` | 空 | 可选的审查侧重点，如 `security, concurrency`；最多 500 字。 |
 | `max-findings` | `8` | 最多发几条发现，范围 1–20。 |
-| `max-diff-chars` | `80000` | 最多塞给模型多少字符的 diff，范围 4000–300000；超出会截断并注明。 |
+| `max-diff-chars` | `80000` | 送给模型的 diff 字符预算，范围 4000–300000。小 diff 原样发送；超预算时先排除锁文件/生成物，若剩余源码能完整放下就全部保留；否则在硬上限内公平分配，必要时整份省略部分文件。提示词与 diff 会标明排除、部分截断或整份省略的文件。 |
 | `timeout-seconds` | `900` | Codex CLI 进程超时，范围 30–3600 秒。 |
 | `fail-on-severity` | `none` | `none` / `low` / `medium` / `high` / `critical`；最高严重度达到门槛时步骤返回失败。 |
 | `post-comment` | `true` | 是否把评论发到 PR。设为 false 时只输出结果并在日志里打印。 |
@@ -113,10 +117,11 @@ PR 里会出现一条带隐藏标记的评论，形如：
 1. GitHub 在 `pull_request` 事件触发 workflow；事件 JSON 给出 PR 编号、base SHA、head SHA、标题和正文。
 2. Action 通过 npm 安装固定版本的 `@openai/codex`，随后运行 `scripts/codex_review.py`。
 3. 脚本先确认 base commit 在本地历史里，再执行 `git diff <base>...HEAD`，拿到统一 diff；建议 `fetch-depth: 0` 就是为此。
-4. 提示词把 PR 标题、正文和 diff 标为**不可信数据**，并规定只报本次引入、可验证的具体问题。
-5. Codex CLI 以只读沙箱、临时会话、无颜色输出运行；最后一条消息写入临时目录的 JSON 文件，并用 JSON Schema 约束结构。
-6. 脚本校验并整理结果，按严重度排序，限制数量和长度，转义 HTML 后生成 Markdown。
-7. 用 GitHub REST API 找到这个机器人带 `<!-- codex-review-action -->` 标记的旧评论并 PATCH，或者 POST 新评论。最后写入输出；若达到失败门槛则退出 1。
+4. 如果 diff 超过预算，脚本优先跳过常见锁文件、依赖目录和生成产物（重命名只有新旧两侧都属于低信号时才跳过）；剩余源码放得下就完整保留，否则把额度公平分给其余文件。小文件保持完整，已截断文件留下的标记额度会回收到额度池，极端多文件时整份省略放不下的文件并列出数量。最终 diff 严格不超过预算；提示词在可信的审查规则区给出基于实际 merge-base 的只读回查命令，覆盖重命名/复制、已删除文件和修改前的代码。
+5. 脚本按 `reasoning-effort` 与 diff 复杂度决定本次推理力度，把 PR 标题、正文和 diff 标为**不可信数据**，并规定只报本次引入、可验证的具体问题。
+6. Codex CLI 以只读沙箱、临时会话、无颜色输出运行；完整提示词经标准输入传入，避免超长 diff 或文件名触碰系统命令行参数上限；最后一条消息写入临时目录的 JSON 文件，并用 JSON Schema 约束结构。
+7. 脚本校验并整理结果，按严重度排序，限制数量和长度，转义 HTML 后生成 Markdown。
+8. 用 GitHub REST API 找到这个机器人带 `<!-- codex-review-action -->` 标记的旧评论并 PATCH，或者 POST 新评论。最后写入输出；若达到失败门槛则退出 1。
 
 ## 安全与边界
 

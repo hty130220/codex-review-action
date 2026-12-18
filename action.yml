@@ -18,6 +18,10 @@ inputs:
     description: Optional Codex model name. Leave empty to use the CLI default.
     required: false
     default: ""
+  reasoning-effort:
+    description: "Codex reasoning effort: auto, none, minimal, low, medium, high, xhigh, or max. Auto uses medium for small diffs and high for large, multi-file, or truncated reviews."
+    required: false
+    default: "auto"
   language:
     description: Language for the review summary and findings, such as zh-CN or en.
     required: false
@@ -31,7 +35,7 @@ inputs:
     required: false
     default: "8"
   max-diff-chars:
-    description: Maximum diff characters sent to Codex (4000-300000). Larger diffs are truncated.
+    description: Character budget for the diff sent to Codex (4000-300000). Oversized diffs exclude lock/generated files first, then fairly budget remaining files.
     required: false
     default: "80000"
   timeout-seconds:
@@ -95,6 +99,7 @@ runs:
         OPENAI_API_KEY: ${{ inputs.openai-api-key }}
         CODEX_REVIEW_GITHUB_TOKEN: ${{ inputs.github-token }}
         CODEX_REVIEW_MODEL: ${{ inputs.model }}
+        CODEX_REVIEW_REASONING_EFFORT: ${{ inputs.reasoning-effort }}
         CODEX_REVIEW_LANGUAGE: ${{ inputs.language }}
         CODEX_REVIEW_FOCUS: ${{ inputs.focus }}
         CODEX_REVIEW_MAX_FINDINGS: ${{ inputs.max-findings }}
