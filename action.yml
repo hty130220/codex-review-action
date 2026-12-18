@@ -1,0 +1,112 @@
+name: Codex PR Review
+description: Review pull request changes with OpenAI Codex CLI and publish high-signal findings on the PR.
+author: hty130220
+
+branding:
+  icon: eye
+  color: orange
+
+inputs:
+  openai-api-key:
+    description: OpenAI API key used by Codex CLI. Pass a repository secret.
+    required: true
+  github-token:
+    description: GitHub token used to create or update the pull request comment.
+    required: false
+    default: ${{ github.token }}
+  model:
+    description: Optional Codex model name. Leave empty to use the CLI default.
+    required: false
+    default: ""
+  language:
+    description: Language for the review summary and findings, such as zh-CN or en.
+    required: false
+    default: zh-CN
+  focus:
+    description: Optional reviewer focus, such as security, concurrency, or data integrity.
+    required: false
+    default: ""
+  max-findings:
+    description: Maximum number of findings to publish (1-20).
+    required: false
+    default: "8"
+  max-diff-chars:
+    description: Maximum diff characters sent to Codex (4000-300000). Larger diffs are truncated.
+    required: false
+    default: "80000"
+  timeout-seconds:
+    description: Timeout for the Codex CLI process in seconds (30-3600).
+    required: false
+    default: "900"
+  fail-on-severity:
+    description: Fail the step when the highest finding is at least this severe. One of none, low, medium, high, critical.
+    required: false
+    default: none
+  post-comment:
+    description: Publish the review as a pull request comment.
+    required: false
+    default: "true"
+  update-existing-comment:
+    description: Update this bot's previous review comment instead of creating another one.
+    required: false
+    default: "true"
+  codex-version:
+    description: Version of the @openai/codex npm package to install.
+    required: false
+    default: "0.173.0"
+
+outputs:
+  findings-count:
+    description: Number of normalized findings.
+    value: ${{ steps.review.outputs.findings-count }}
+  highest-severity:
+    description: Highest normalized severity, or none when there are no findings.
+    value: ${{ steps.review.outputs.highest-severity }}
+  comment-url:
+    description: URL of the created or updated pull request comment.
+    value: ${{ steps.review.outputs.comment-url }}
+  summary:
+    description: Short model-written review summary.
+    value: ${{ steps.review.outputs.summary }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Codex CLI
+      shell: bash
+      env:
+        CODEX_REVIEW_VERSION: ${{ inputs.codex-version }}
+      run: |
+        set -euo pipefail
+        version="$CODEX_REVIEW_VERSION"
+        if [[ ! "$version" =~ ^[0-9A-Za-z._-]+$ ]]; then
+          echo "Invalid codex-version: $version" >&2
+          exit 1
+        fi
+        if ! command -v npm >/dev/null 2>&1; then
+          echo "npm is required to install @openai/codex. Use a runner with Node.js/npm." >&2
+          exit 1
+        fi
+        npm install --global --no-audit --no-fund "@openai/codex@${version}"
+    - name: Review pull request with Codex
+      id: review
+      shell: bash
+      env:
+        OPENAI_API_KEY: ${{ inputs.openai-api-key }}
+        CODEX_REVIEW_GITHUB_TOKEN: ${{ inputs.github-token }}
+        CODEX_REVIEW_MODEL: ${{ inputs.model }}
+        CODEX_REVIEW_LANGUAGE: ${{ inputs.language }}
+        CODEX_REVIEW_FOCUS: ${{ inputs.focus }}
+        CODEX_REVIEW_MAX_FINDINGS: ${{ inputs.max-findings }}
+        CODEX_REVIEW_MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
+        CODEX_REVIEW_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        CODEX_REVIEW_FAIL_ON_SEVERITY: ${{ inputs.fail-on-severity }}
+        CODEX_REVIEW_POST_COMMENT: ${{ inputs.post-comment }}
+        CODEX_REVIEW_UPDATE_EXISTING_COMMENT: ${{ inputs.update-existing-comment }}
+      run: |
+        set -euo pipefail
+        if ! command -v python3 >/dev/null 2>&1; then
+          echo "python3 is required to run Codex Review Action." >&2
+          exit 1
+        fi
+        python3 "${GITHUB_ACTION_PATH}/scripts/codex_review.py"
